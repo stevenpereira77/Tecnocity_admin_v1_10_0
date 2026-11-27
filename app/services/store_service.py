@@ -124,6 +124,9 @@ class StoreService:
     def inventory_count(self):
         return self.inventory_service.inventory_count()
 
+    def inventory_summary(self):
+        return self.inventory_service.inventory_summary()
+
     def movements(self, product_id: int | None = None, limit: int = 100):
         return self.inventory_service.movements(product_id, limit=limit)
 

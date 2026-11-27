@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import os
 from decimal import Decimal
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt, QSize, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -26,7 +29,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.config import AppSettings
 from app.core.exceptions import DomainError
+from app.reports.exporters import export_sale_receipt_pdf
 from app.services import (
     DELIVERY_STATUSES,
     SHIPPING_CUSTOMER_DIRECT,
@@ -162,10 +167,12 @@ class DeliveryDialog(QDialog):
 
 
 class SaleDetailDialog(QDialog):
-    def __init__(self, service: StoreService, sale_id: int, parent=None):
+    def __init__(self, service: StoreService, sale_id: int, parent=None, *, business_name: str = "Tecnocity", receipts_dir: Path | None = None):
         super().__init__(parent)
         self.service = service
         self.sale_id = sale_id
+        self.business_name = business_name
+        self.receipts_dir = receipts_dir
         sale = service.get_sale(sale_id)
         if not sale:
             raise ValueError("Venta no encontrada.")
@@ -177,9 +184,12 @@ class SaleDetailDialog(QDialog):
 
         header = QGridLayout()
         fields = [
+            ("Fecha y hora", sale.sale_date.strftime("%d/%m/%Y %H:%M:%S")),
+            ("Estado", sale.status),
             ("Cliente", sale.customer_name or "No registrado"),
             ("Teléfono", sale.customer_phone or "—"),
-            ("Estado", sale.status),
+            ("Correo", sale.customer_email or "—"),
+            ("Dirección", sale.customer_address or "—"),
             ("Entrega", sale.delivery_status),
             ("Pago", sale.payment_method),
             ("Domicilio", SHIPPING_PAYER_LABELS.get(sale.shipping_payer, sale.shipping_payer)),
@@ -218,25 +228,60 @@ class SaleDetailDialog(QDialog):
         layout.addWidget(QLabel("Devoluciones / cancelaciones"))
         layout.addWidget(returns, 1)
 
+        footer = QHBoxLayout()
+        receipt_btn = QPushButton("Comprobante PDF")
+        receipt_btn.setObjectName("secondaryButton")
+        receipt_btn.clicked.connect(self._export_receipt)
+        footer.addWidget(receipt_btn)
+        footer.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
+
+    def _export_receipt(self) -> None:
+        base_dir = self.receipts_dir or (AppSettings.load().data_dir / "comprobantes")
+        base_dir.mkdir(parents=True, exist_ok=True)
+        default_path = base_dir / f"Comprobante_{self.sale.number}.pdf"
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            f"Guardar comprobante {self.sale.number}",
+            str(default_path),
+            "PDF (*.pdf)",
+        )
+        if not selected:
+            return
+        destination = Path(selected)
+        if destination.suffix.lower() != ".pdf":
+            destination = destination.with_suffix(".pdf")
+        try:
+            saved = export_sale_receipt_pdf(self.sale, destination, business_name=self.business_name)
+        except Exception as exc:
+            show_error(self, str(exc))
+            return
+        if os.getenv("QT_QPA_PLATFORM") != "offscreen":
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(saved)))
+        show_info(self, f"Comprobante PDF generado correctamente:\n\n{saved}")
 
 
 class CartPage(QWidget):
     mode = "purchase"
 
-    def __init__(self, service: StoreService):
+    def __init__(self, service: StoreService, settings: AppSettings | None = None, settings_store=None):
         super().__init__()
         self.service = service
+        self.settings = settings
+        self.settings_store = settings_store
         self.cart: list[dict] = []
         self._charge_manual = False
+        self._current_total = Decimal("0.00")
         self._ui_ready = False
         self._build_ui()
         self._ui_ready = True
         if self.mode == "sale":
             self._sync_shipping_mode()
+            self._sync_payment_mode()
         self.refresh_cart()
         self.refresh_products()
         self.refresh_history()
@@ -303,6 +348,10 @@ class CartPage(QWidget):
         self.product_image_info.setWordWrap(True)
         image_row.addWidget(self.product_image_info, 1)
         if self.mode == "purchase":
+            self.product_active = QCheckBox("Activo para vender")
+            self.product_active.setChecked(True)
+            self.product_active.setToolTip("Define si el producto queda activo o inactivo en el catálogo al registrar la compra.")
+            image_row.addWidget(self.product_active)
             self.new_product_button = QPushButton("+ Nuevo producto")
             self.new_product_button.setObjectName("secondaryButton")
             self.new_product_button.setToolTip("Crear un producto y asignarle su imagen sin salir de Compras")
@@ -315,7 +364,8 @@ class CartPage(QWidget):
         add_table_columns(self.table, ["Producto", "Cantidad", "Precio", "Total", "Acción"])
         self.table.cellDoubleClicked.connect(self.remove_line)
         fit_table(self.table, stretch_column=0)
-        self.table.setMinimumHeight(150)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setMinimumHeight(160)
         layout.addWidget(self.table, 1)
 
         info_row = QHBoxLayout()
@@ -326,24 +376,46 @@ class CartPage(QWidget):
         layout.addLayout(info_row)
 
         action_row = QHBoxLayout()
-        self.total_label = QLabel("Total: $ 0,00")
+        self.total_label = QLabel("Total: $ 0")
         self.total_label.setObjectName("totalLabel")
         action_row.addWidget(self.total_label)
-        if self.mode == "sale":
-            self.cogs_label = QLabel("Costo FIFO: $ 0,00")
+        if self.mode == "purchase":
+            self.purchase_sale_value_label = QLabel("Venta proyectada: $ 0")
+            self.purchase_sale_value_label.setObjectName("summaryLabel")
+            self.purchase_profit_label = QLabel("Ganancia proyectada: $ 0 (0%)")
+            self.purchase_profit_label.setObjectName("profitLabel")
+            self.purchase_profit_label.setProperty("state", "ok")
+            action_row.addSpacing(18)
+            action_row.addWidget(self.purchase_sale_value_label)
+            action_row.addSpacing(18)
+            action_row.addWidget(self.purchase_profit_label)
+        else:
+            self.cogs_label = QLabel("Costo FIFO: $ 0")
             self.cogs_label.setObjectName("summaryLabel")
-            self.profit_label = QLabel("Ganancia estimada: $ 0,00")
+            self.profit_label = QLabel("Ganancia estimada: $ 0")
             self.profit_label.setObjectName("profitLabel")
+            self.profit_label.setProperty("state", "ok")
             action_row.addSpacing(18)
             action_row.addWidget(self.cogs_label)
             action_row.addSpacing(18)
             action_row.addWidget(self.profit_label)
         action_row.addStretch()
+        if self.mode == "sale":
+            self.auto_receipt_checkbox = QCheckBox("Generar comprobante PDF")
+            self.auto_receipt_checkbox.setChecked(True)
+            self.auto_receipt_checkbox.setToolTip("Genera automáticamente el comprobante de pago en PDF al registrar la venta.")
+            action_row.addWidget(self.auto_receipt_checkbox)
         self.save_button = QPushButton("REGISTRAR COMPRA" if self.mode == "purchase" else "REGISTRAR VENTA")
         self.save_button.setObjectName("primaryButton")
         self.save_button.clicked.connect(self.save)
         action_row.addWidget(self.save_button)
         layout.addLayout(action_row)
+        if self.mode == "sale":
+            self.loss_alert_label = QLabel("")
+            self.loss_alert_label.setObjectName("lossAlertBanner")
+            self.loss_alert_label.setWordWrap(True)
+            self.loss_alert_label.setVisible(False)
+            layout.addWidget(self.loss_alert_label)
         self.validation_label = QLabel("")
         self.validation_label.setObjectName("errorText")
         self.validation_label.setWordWrap(True)
@@ -365,14 +437,16 @@ class CartPage(QWidget):
         if self.mode == "sale":
             manage = QHBoxLayout()
             self.view_btn = QPushButton("Ver detalle")
+            self.receipt_btn = QPushButton("Comprobante PDF")
             self.return_btn = QPushButton("Devolver")
             self.cancel_btn = QPushButton("Cancelar venta")
             self.delivery_btn = QPushButton("Estado entrega")
-            for btn in (self.view_btn, self.return_btn, self.cancel_btn, self.delivery_btn):
+            for btn in (self.view_btn, self.receipt_btn, self.return_btn, self.cancel_btn, self.delivery_btn):
                 btn.setObjectName("secondaryButton")
                 manage.addWidget(btn)
             manage.addStretch()
             self.view_btn.clicked.connect(self.view_selected_sale)
+            self.receipt_btn.clicked.connect(self.export_selected_receipt)
             self.return_btn.clicked.connect(self.return_selected_sale)
             self.cancel_btn.clicked.connect(self.cancel_selected_sale)
             self.delivery_btn.clicked.connect(self.change_selected_delivery)
@@ -398,11 +472,13 @@ class CartPage(QWidget):
         customer_form = QFormLayout(customer_box)
         self.customer_name = make_lineedit("Nombre opcional")
         self.customer_phone = make_lineedit("Teléfono")
+        self.customer_email = make_lineedit("correo@gmail.com (opcional)")
         self.customer_address = make_lineedit("Dirección de entrega")
         self.delivery = QComboBox()
         self.delivery.addItems(list(DELIVERY_STATUSES))
         customer_form.addRow("Cliente", self.customer_name)
         customer_form.addRow("Teléfono", self.customer_phone)
+        customer_form.addRow("Correo Gmail", self.customer_email)
         customer_form.addRow("Dirección", self.customer_address)
         customer_form.addRow("Estado entrega", self.delivery)
 
@@ -422,6 +498,11 @@ class CartPage(QWidget):
         self.other = make_money_edit()
         self.payment = QComboBox()
         self.payment.addItems(["Efectivo", "Transferencia", "Tarjeta", "Nequi/Daviplata", "Otro"])
+        self.cash_received = make_money_edit(placeholder="0", allow_empty=True, default="")
+        self.change_label = QLabel("Cambio: ingresa con cuánto paga el cliente")
+        self.change_label.setObjectName("changeLabel")
+        self.change_label.setProperty("state", "neutral")
+        self.change_label.setWordWrap(True)
         self.notes = make_lineedit("Observación opcional")
         self.shipping_hint = QLabel("")
         self.shipping_hint.setObjectName("hintText")
@@ -441,7 +522,9 @@ class CartPage(QWidget):
         field("Cobro del domicilio al cliente", self.shipping_charge, 5, 1)
         field("Comisión", self.commission, 7, 0)
         field("Otros gastos", self.other, 7, 1)
-        field("Observación", self.notes, 9, 0, 2)
+        field("Paga con (efectivo)", self.cash_received, 9, 0)
+        grid.addWidget(self.change_label, 10, 1)
+        field("Observación", self.notes, 11, 0, 2)
 
         self.shipping_payer.currentIndexChanged.connect(self._sync_shipping_mode)
         self.shipping_cost.textChanged.connect(self._maybe_copy_shipping_cost)
@@ -450,6 +533,8 @@ class CartPage(QWidget):
         self.discount.textChanged.connect(self.refresh_cart)
         self.commission.textChanged.connect(self.refresh_cart)
         self.other.textChanged.connect(self.refresh_cart)
+        self.payment.currentIndexChanged.connect(self._sync_payment_mode)
+        self.cash_received.textChanged.connect(self._update_change_calculator)
         parent_layout.addWidget(customer_box, 1)
         parent_layout.addWidget(sale_box, 1)
 
@@ -457,8 +542,9 @@ class CartPage(QWidget):
         self.product.blockSignals(True)
         current = self.product.currentData()
         self.product.clear()
-        for p in self.service.list_products(active_only=True):
-            label = f"{p.sku} · {p.name} · stock {p.stock_current}"
+        for p in self.service.list_products(active_only=(self.mode == "sale")):
+            status_suffix = "" if p.active else " · INACTIVO"
+            label = f"{p.sku} · {p.name} · stock {p.stock_current}{status_suffix}"
             self.product.addItem(label, p.id)
         target_id = select_product_id if select_product_id is not None else current
         if target_id is not None:
@@ -479,9 +565,12 @@ class CartPage(QWidget):
         product = self.service.get_product(pid)
         if product:
             if self.mode == "sale":
-                self.price.setText(str(product.sale_price).replace(".", ","))
-            elif not self.price.text().strip() or self.price.text() == "0,00":
-                self.price.setText("0,00")
+                self.price.setText(str(product.sale_price))
+            else:
+                if hasattr(self, "product_active"):
+                    self.product_active.setChecked(bool(product.active))
+                if not self.price.text().strip() or parse_money(self.price.text()) == 0:
+                    self.price.setText("0")
             pixmap = product_pixmap(product, QSize(68, 62))
             if pixmap.isNull():
                 self.product_image_button.setIcon(QIcon())
@@ -489,8 +578,13 @@ class CartPage(QWidget):
             else:
                 self.product_image_button.setText("")
                 self.product_image_button.setIcon(QIcon(pixmap))
+            extra = (
+                f" · P. venta: {fmt_money(product.sale_price)} · {'ACTIVO' if product.active else 'INACTIVO'}"
+                if self.mode == "purchase"
+                else ""
+            )
             self.product_image_info.setText(
-                f"{product.name} · {product.brand or 'Sin marca'} · {product.category or 'General'}"
+                f"{product.name} · {product.brand or 'Sin marca'} · {product.category or 'General'}{extra}"
                 + (" · Clic en la imagen para ampliar" if not pixmap.isNull() else " · Aún sin imagen")
             )
 
@@ -515,7 +609,7 @@ class CartPage(QWidget):
             product = self.service.create_product(**dialog.values())
             self.refresh_products(select_product_id=product.id)
             # Purchase cost is distinct from the catalogue sale price and must be entered by the user.
-            self.price.setText("0,00")
+            self.price.setText("0")
             self.qty.setValue(1)
             show_info(self, f"Producto {product.name} creado. Completa el costo de compra y registra la entrada al inventario.")
         except Exception as exc:
@@ -544,13 +638,19 @@ class CartPage(QWidget):
             show_error(self, f"Stock insuficiente. Disponible: {product.stock_current}; ya agregaste {existing}.")
             return
         # Mantén una sola línea por producto para que la devolución y auditoría sean claras.
+        active_flag = self.product_active.isChecked() if self.mode == "purchase" and hasattr(self, "product_active") else None
         for line in self.cart:
             if line["product_id"] == pid:
                 line["quantity"] += qty
                 line["unit_price"] = price
+                if active_flag is not None:
+                    line["active"] = active_flag
                 break
         else:
-            self.cart.append({"product_id": pid, "name": product.name, "quantity": qty, "unit_price": price})
+            entry = {"product_id": pid, "name": product.name, "quantity": qty, "unit_price": price}
+            if active_flag is not None:
+                entry["active"] = active_flag
+            self.cart.append(entry)
         self.refresh_cart()
         if self.mode == "sale":
             self._sync_product_price()
@@ -559,6 +659,115 @@ class CartPage(QWidget):
         if 0 <= row < len(self.cart):
             self.cart.pop(row)
             self.refresh_cart()
+
+    def change_line_quantity(self, row: int, delta: int) -> None:
+        if not (0 <= row < len(self.cart)):
+            return
+        line = self.cart[row]
+        new_qty = int(line["quantity"]) + int(delta)
+        if new_qty <= 0:
+            self.remove_line(row)
+            return
+        if delta > 0 and self.mode == "sale":
+            product = self.service.get_product(line["product_id"])
+            if not product:
+                show_error(self, "El producto seleccionado ya no existe.")
+                return
+            if new_qty > product.stock_current:
+                show_error(self, f"Stock insuficiente para '{product.name}'. Disponible: {product.stock_current}.")
+                return
+        line["quantity"] = new_qty
+        self.refresh_cart()
+
+    def _business_name(self) -> str:
+        if self.settings_store is not None:
+            name = str(self.settings_store.get("general", "business_name", "Tecnocity")).strip()
+            if name:
+                return name
+        return "Tecnocity"
+
+    def _receipts_dir(self) -> Path:
+        base = self.settings.data_dir if self.settings is not None else AppSettings.load().data_dir
+        target = base / "comprobantes"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    @staticmethod
+    def _repolish(widget) -> None:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    def _sync_payment_mode(self, *_args) -> None:
+        if self.mode != "sale" or not hasattr(self, "cash_received"):
+            return
+        is_cash = self.payment.currentText() == "Efectivo"
+        self.cash_received.setEnabled(is_cash)
+        self._update_change_calculator()
+
+    def _update_change_calculator(self, *_args) -> None:
+        if self.mode != "sale" or not hasattr(self, "change_label"):
+            return
+        method = self.payment.currentText()
+        if method != "Efectivo":
+            self.change_label.setText(f"Pago por {method} (sin cambio en efectivo)")
+            self.change_label.setProperty("state", "neutral")
+            self._repolish(self.change_label)
+            return
+        try:
+            received = parse_money(self.cash_received.text())
+        except ValueError:
+            self.change_label.setText("Ingresa un valor válido en efectivo")
+            self.change_label.setProperty("state", "error")
+            self._repolish(self.change_label)
+            return
+        if received == 0:
+            self.change_label.setText("Cambio: ingresa con cuánto paga el cliente")
+            self.change_label.setProperty("state", "neutral")
+        elif received < self._current_total:
+            missing = self._current_total - received
+            self.change_label.setText(f"Faltan: {fmt_money(missing)}")
+            self.change_label.setProperty("state", "error")
+        else:
+            change = received - self._current_total
+            self.change_label.setText(f"Cambio / Devuelta: {fmt_money(change)}")
+            self.change_label.setProperty("state", "ok")
+        self._repolish(self.change_label)
+
+    def _set_sale_loss_alert(self, state: str, message: str = "") -> None:
+        if self.mode != "sale":
+            return
+        self.profit_label.setProperty("state", state)
+        self._repolish(self.profit_label)
+        if message:
+            self.loss_alert_label.setText(message)
+            self.loss_alert_label.setProperty("state", state)
+            self.loss_alert_label.setVisible(True)
+            self._repolish(self.loss_alert_label)
+        else:
+            self.loss_alert_label.clear()
+            self.loss_alert_label.setVisible(False)
+
+    def _make_cart_actions_widget(self, row_index: int) -> QWidget:
+        container = QWidget()
+        box = QHBoxLayout(container)
+        box.setContentsMargins(4, 2, 4, 2)
+        box.setSpacing(4)
+        minus_btn = QPushButton("-")
+        minus_btn.setObjectName("cartQtyButton")
+        minus_btn.setToolTip("Disminuir cantidad")
+        minus_btn.clicked.connect(lambda _checked=False, r=row_index: self.change_line_quantity(r, -1))
+        plus_btn = QPushButton("+")
+        plus_btn.setObjectName("cartQtyButton")
+        plus_btn.setToolTip("Aumentar cantidad")
+        plus_btn.clicked.connect(lambda _checked=False, r=row_index: self.change_line_quantity(r, 1))
+        remove_btn = QPushButton("Quitar")
+        remove_btn.setObjectName("cartRemoveButton")
+        remove_btn.setToolTip("Eliminar producto del carrito")
+        remove_btn.clicked.connect(lambda _checked=False, r=row_index: self.remove_line(r))
+        box.addWidget(minus_btn)
+        box.addWidget(plus_btn)
+        box.addWidget(remove_btn)
+        return container
 
     def _sync_shipping_mode(self, *_args) -> None:
         """Habilita solo los campos de domicilio que aplican a la modalidad elegida."""
@@ -608,26 +817,72 @@ class CartPage(QWidget):
                     commission=parse_money(self.commission.text()),
                     other_cost=parse_money(self.other.text()),
                 )
-            for line, line_total_value in zip(self.cart, preview["line_totals"]):
-                add_row(self.table, [line["name"], str(line["quantity"]), fmt_money(line["unit_price"]), fmt_money(line_total_value), "Doble clic para quitar"])
+            for row_index, (line, line_total_value) in enumerate(zip(self.cart, preview["line_totals"])):
+                add_row(self.table, [line["name"], str(line["quantity"]), fmt_money(line["unit_price"]), fmt_money(line_total_value), ""])
+                self.table.setRowHeight(row_index, 40)
+                self.table.setCellWidget(row_index, 4, self._make_cart_actions_widget(row_index))
+            self._current_total = preview["total"]
             self.total_label.setText(f"Total: {fmt_money(preview['total'])}")
             self.validation_label.setText("")
-            if self.mode == "sale":
+            if self.mode == "purchase":
+                self.purchase_sale_value_label.setText(f"Venta proyectada: {fmt_money(preview['projected_revenue'])}")
+                proj_profit = preview["projected_profit"]
+                proj_margin = preview["projected_margin"]
+                self.purchase_profit_label.setText(
+                    f"Ganancia proyectada al vender: {fmt_money(proj_profit)} ({proj_margin}%)"
+                )
+                self.purchase_profit_label.setProperty("state", "loss" if proj_profit < 0 else "ok")
+                self._repolish(self.purchase_profit_label)
+            else:
                 self.cogs_label.setText(f"Costo FIFO: {fmt_money(preview['cogs'])}")
                 self.profit_label.setText(f"Ganancia estimada: {fmt_money(preview['net_profit'])}")
+                below_cost_names = [
+                    line["name"]
+                    for line, unit_cost in zip(self.cart, preview.get("unit_costs", []))
+                    if line["unit_price"] < unit_cost
+                ]
+                if preview["net_profit"] < 0:
+                    self._set_sale_loss_alert(
+                        "loss",
+                        f"⚠ Alerta de pérdida: la ganancia estimada es negativa ({fmt_money(preview['net_profit'])}). Revisa el precio, el descuento o el domicilio.",
+                    )
+                elif below_cost_names:
+                    self._set_sale_loss_alert(
+                        "warning",
+                        f"⚠ Atención: precio de venta por debajo del costo FIFO en {', '.join(below_cost_names)}.",
+                    )
+                else:
+                    self._set_sale_loss_alert("ok", "")
+                self._update_change_calculator()
         except (DomainError, ValueError) as exc:
             # Mientras el usuario edita no interrumpimos con diálogos: el motivo se muestra en línea.
+            self._current_total = Decimal("0.00")
             self.validation_label.setText(str(exc))
-            self.total_label.setText("Total: $ 0,00")
-            if self.mode == "sale":
-                self.cogs_label.setText("Costo FIFO: $ 0,00")
-                self.profit_label.setText("Ganancia estimada: $ 0,00")
+            self.total_label.setText("Total: $ 0")
+            if self.mode == "purchase":
+                self.purchase_sale_value_label.setText("Venta proyectada: $ 0")
+                self.purchase_profit_label.setText("Ganancia proyectada al vender: $ 0 (0%)")
+                self.purchase_profit_label.setProperty("state", "ok")
+                self._repolish(self.purchase_profit_label)
+            else:
+                self.cogs_label.setText("Costo FIFO: $ 0")
+                self.profit_label.setText("Ganancia estimada: $ 0")
+                self._set_sale_loss_alert("ok", "")
+                self._update_change_calculator()
         except Exception:
+            self._current_total = Decimal("0.00")
             self.validation_label.setText("No se pudo calcular el resumen de la operación.")
-            self.total_label.setText("Total: $ 0,00")
-            if self.mode == "sale":
-                self.cogs_label.setText("Costo FIFO: $ 0,00")
-                self.profit_label.setText("Ganancia estimada: $ 0,00")
+            self.total_label.setText("Total: $ 0")
+            if self.mode == "purchase":
+                self.purchase_sale_value_label.setText("Venta proyectada: $ 0")
+                self.purchase_profit_label.setText("Ganancia proyectada al vender: $ 0 (0%)")
+                self.purchase_profit_label.setProperty("state", "ok")
+                self._repolish(self.purchase_profit_label)
+            else:
+                self.cogs_label.setText("Costo FIFO: $ 0")
+                self.profit_label.setText("Ganancia estimada: $ 0")
+                self._set_sale_loss_alert("ok", "")
+                self._update_change_calculator()
 
     def save(self) -> None:
         if not self.cart:
@@ -641,7 +896,11 @@ class CartPage(QWidget):
                         shipping_cost=parse_money(self.shipping.text()),
                         other_cost=parse_money(self.other.text()),
                     )
-                    confirm_message = f"¿Registrar compra por {fmt_money(preview['total'])}?"
+                    confirm_message = (
+                        f"¿Registrar compra por {fmt_money(preview['total'])}?\n\n"
+                        f"Venta proyectada: {fmt_money(preview['projected_revenue'])}\n"
+                        f"Ganancia estimada al vender: {fmt_money(preview['projected_profit'])} ({preview['projected_margin']}%)"
+                    )
                 except Exception as exc:
                     show_error(self, str(exc))
                     return
@@ -649,12 +908,23 @@ class CartPage(QWidget):
                     return
                 purchase = self.service.register_purchase(
                     supplier=self.supplier.text(),
-                    items=[{"product_id": x["product_id"], "quantity": x["quantity"], "unit_cost": x["unit_price"]} for x in self.cart],
+                    items=[
+                        {
+                            "product_id": x["product_id"],
+                            "quantity": x["quantity"],
+                            "unit_cost": x["unit_price"],
+                            **({"active": x["active"]} if "active" in x else {}),
+                        }
+                        for x in self.cart
+                    ],
                     shipping_cost=parse_money(self.shipping.text()),
                     other_cost=parse_money(self.other.text()),
                     notes=self.notes.text(),
                 )
-                message = f"Compra {purchase.number} registrada por {fmt_money(purchase.total)}."
+                message = (
+                    f"Compra {purchase.number} registrada por {fmt_money(purchase.total)}. "
+                    f"Ganancia proyectada al vender: {fmt_money(preview['projected_profit'])} ({preview['projected_margin']}%)."
+                )
             else:
                 preview = self.service.preview_sale(
                     items=[{"product_id": x["product_id"], "quantity": x["quantity"], "unit_sale_price": x["unit_price"]} for x in self.cart],
@@ -665,7 +935,28 @@ class CartPage(QWidget):
                     commission=parse_money(self.commission.text()),
                     other_cost=parse_money(self.other.text()),
                 )
-                if not confirm(self, "Confirmar venta", f"¿Registrar venta por {fmt_money(preview['total'])} con ganancia estimada de {fmt_money(preview['net_profit'])}?"):
+                cash_received = parse_money(self.cash_received.text()) if self.payment.currentText() == "Efectivo" else Decimal("0.00")
+                if self.payment.currentText() == "Efectivo" and cash_received > 0 and cash_received < preview["total"]:
+                    show_error(
+                        self,
+                        f"El efectivo recibido ({fmt_money(cash_received)}) es menor al total ({fmt_money(preview['total'])}).",
+                    )
+                    return
+                below_cost_names = [
+                    line["name"]
+                    for line, unit_cost in zip(self.cart, preview.get("unit_costs", []))
+                    if line["unit_price"] < unit_cost
+                ]
+                warning_prefix = ""
+                if preview["net_profit"] < 0:
+                    warning_prefix = f"⚠ ALERTA DE PÉRDIDA: ganancia estimada {fmt_money(preview['net_profit'])}.\n\n"
+                elif below_cost_names:
+                    warning_prefix = f"⚠ Atención: venta por debajo del costo FIFO en {', '.join(below_cost_names)}.\n\n"
+                confirm_msg = (
+                    f"{warning_prefix}¿Registrar venta por {fmt_money(preview['total'])} "
+                    f"con ganancia estimada de {fmt_money(preview['net_profit'])}?"
+                )
+                if not confirm(self, "Confirmar venta", confirm_msg):
                     return
                 sale = self.service.register_sale(
                     items=[{"product_id": x["product_id"], "quantity": x["quantity"], "unit_sale_price": x["unit_price"]} for x in self.cart],
@@ -679,11 +970,31 @@ class CartPage(QWidget):
                     notes=self.notes.text(),
                     customer_name=self.customer_name.text(),
                     customer_phone=self.customer_phone.text(),
+                    customer_email=self.customer_email.text(),
                     customer_address=self.customer_address.text(),
                     delivery_status=self.delivery.currentText(),
                 )
                 shipping_note = SHIPPING_PAYER_LABELS.get(sale.shipping_payer, sale.shipping_payer)
-                message = f"Venta {sale.number} registrada. Total cobrado: {fmt_money(sale.total)}. Ganancia inicial: {fmt_money(sale.net_profit)}. {shipping_note}."
+                change_due = (cash_received - sale.total) if cash_received >= sale.total and cash_received > 0 else None
+                receipt_note = ""
+                if self.auto_receipt_checkbox.isChecked():
+                    full_sale = self.service.get_sale(sale.id) or sale
+                    receipt_path = self._receipts_dir() / f"Comprobante_{sale.number}.pdf"
+                    export_sale_receipt_pdf(
+                        full_sale,
+                        receipt_path,
+                        business_name=self._business_name(),
+                        cash_received=cash_received if cash_received > 0 else None,
+                        change_due=change_due,
+                    )
+                    receipt_note = f"\n\nComprobante PDF guardado en:\n{receipt_path}"
+                    if os.getenv("QT_QPA_PLATFORM") != "offscreen":
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(str(receipt_path)))
+                change_note = f" Cambio: {fmt_money(change_due)}." if change_due is not None else ""
+                message = (
+                    f"Venta {sale.number} registrada. Total cobrado: {fmt_money(sale.total)}.{change_note} "
+                    f"Ganancia inicial: {fmt_money(sale.net_profit)}. {shipping_note}.{receipt_note}"
+                )
 
             self.cart.clear()
             self._reset_optional_fields()
@@ -714,8 +1025,11 @@ class CartPage(QWidget):
             self.other.setText("0,00")
             self.payment.setCurrentIndex(0)
             self.delivery.setCurrentIndex(0)
+            self.cash_received.clear()
+            self._sync_payment_mode()
             self.customer_name.clear()
             self.customer_phone.clear()
+            self.customer_email.clear()
             self.customer_address.clear()
             self.notes.clear()
 
@@ -753,10 +1067,41 @@ class CartPage(QWidget):
         if not sale:
             return
         try:
-            dlg = SaleDetailDialog(self.service, sale.id, self)
+            dlg = SaleDetailDialog(
+                self.service,
+                sale.id,
+                self,
+                business_name=self._business_name(),
+                receipts_dir=self._receipts_dir(),
+            )
             dlg.exec()
         except Exception as exc:
             show_error(self, str(exc))
+
+    def export_selected_receipt(self) -> None:
+        sale = self._selected_sale()
+        if not sale:
+            return
+        default_path = self._receipts_dir() / f"Comprobante_{sale.number}.pdf"
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            f"Guardar comprobante {sale.number}",
+            str(default_path),
+            "PDF (*.pdf)",
+        )
+        if not selected:
+            return
+        destination = Path(selected)
+        if destination.suffix.lower() != ".pdf":
+            destination = destination.with_suffix(".pdf")
+        try:
+            saved = export_sale_receipt_pdf(sale, destination, business_name=self._business_name())
+        except Exception as exc:
+            show_error(self, str(exc))
+            return
+        if os.getenv("QT_QPA_PLATFORM") != "offscreen":
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(saved)))
+        show_info(self, f"Comprobante PDF generado correctamente:\n\n{saved}")
 
     def return_selected_sale(self) -> None:
         sale = self._selected_sale()

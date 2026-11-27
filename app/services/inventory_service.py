@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.calculations.financial import money
 from app.core.exceptions import InsufficientStockError, ValidationError
-from app.models import InventoryLayer, InventoryMovement, Product, Sale, SaleItem
+from app.models import InventoryLayer, InventoryMovement, Product, Purchase, Sale, SaleItem, SaleReturn
 from app.services.base_service import BaseService
 
 
@@ -260,6 +260,42 @@ class InventoryService(BaseService):
     def inventory_count(self) -> int:
         with self._session() as session:
             return int(session.scalar(select(func.count(Product.id))) or 0)
+
+    def inventory_summary(self) -> dict:
+        """Return current stock valuation alongside historical investment and recovered cost."""
+        with self._session() as session:
+            inventory_value = money(
+                session.scalar(
+                    select(func.coalesce(func.sum(InventoryLayer.remaining_quantity * InventoryLayer.unit_cost), 0))
+                )
+                or 0
+            )
+            total_invested = money(
+                session.scalar(select(func.coalesce(func.sum(Purchase.total), 0))) or 0
+            )
+            gross_cogs = money(
+                session.scalar(select(func.coalesce(func.sum(Sale.cogs), 0))) or 0
+            )
+            returned_cogs = money(
+                session.scalar(select(func.coalesce(func.sum(SaleReturn.cogs_returned), 0))) or 0
+            )
+            total_cogs_sold = money(gross_cogs - returned_cogs)
+            stock_row = session.execute(
+                select(
+                    func.coalesce(func.sum(Product.stock_current), 0),
+                    func.coalesce(func.sum(Product.stock_current * Product.sale_price), 0),
+                )
+            ).one()
+            total_units = int(stock_row[0] or 0)
+            potential_sale_value = money(stock_row[1] or 0)
+            return {
+                "inventory_value": inventory_value,
+                "total_units": total_units,
+                "total_invested": total_invested,
+                "total_cogs_sold": total_cogs_sold,
+                "potential_sale_value": potential_sale_value,
+                "projected_profit_in_stock": money(potential_sale_value - inventory_value),
+            }
 
     def movements(self, product_id: int | None = None, limit: int = 100) -> list[InventoryMovement]:
         with self._session() as session:

@@ -210,8 +210,13 @@ class BackupManager:
         staged = self.database_path.with_suffix(".restore.tmp")
         shutil.copy2(backup_path, staged)
         try:
-            with sqlite3.connect(str(staged)) as staged_conn:
+            staged_conn = sqlite3.connect(str(staged))
+            try:
                 staged_conn.execute("PRAGMA user_version").fetchone()
+            finally:
+                staged_conn.close()
+            for suffix in ("-wal", "-shm"):
+                Path(f"{self.database_path}{suffix}").unlink(missing_ok=True)
             staged.replace(self.database_path)
         except Exception:
             staged.unlink(missing_ok=True)

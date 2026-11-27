@@ -6,6 +6,7 @@ from decimal import Decimal
 from PySide6.QtCore import QDate, QSignalBlocker, QTimer, Qt, QSize
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QComboBox,
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.services import ProductFilter, StoreService
-from .ui_helpers import add_row, add_table_columns, fmt_money, make_lineedit, parse_money, show_error, show_info
+from .ui_helpers import add_row, add_table_columns, fmt_money, make_lineedit, make_money_edit, parse_money, show_error, show_info
 from .product_image_widgets import ProductImageDialog, load_product_pixmap, product_pixmap
 from app.utils.product_images import encode_product_image, encode_product_thumbnail
 
@@ -53,10 +54,12 @@ class ProductDialog(QDialog):
         self.name = make_lineedit("Nombre del producto")
         self.category = make_lineedit("General")
         self.brand = make_lineedit("Opcional")
-        self.price = make_lineedit("0.00")
+        self.price = make_money_edit(placeholder="0", default="0")
         self.stock_min = QSpinBox()
         self.stock_min.setRange(0, 1_000_000)
         self.description = make_lineedit("Descripción corta")
+        self.active = QCheckBox("Producto activo (disponible para vender)")
+        self.active.setChecked(True)
         if product:
             self.sku.setText(product.sku)
             self.name.setText(product.name)
@@ -65,6 +68,7 @@ class ProductDialog(QDialog):
             self.price.setText(str(product.sale_price))
             self.stock_min.setValue(product.stock_min)
             self.description.setText(product.description)
+            self.active.setChecked(bool(product.active))
 
         form.addRow("SKU", self.sku)
         form.addRow("Nombre", self.name)
@@ -73,6 +77,7 @@ class ProductDialog(QDialog):
         form.addRow("Precio venta", self.price)
         form.addRow("Stock mínimo", self.stock_min)
         form.addRow("Descripción", self.description)
+        form.addRow("Estado", self.active)
 
         image_row = QHBoxLayout()
         image_row.setSpacing(12)
@@ -177,6 +182,7 @@ class ProductDialog(QDialog):
             sale_price=parse_money(self.price.text()),
             stock_min=self.stock_min.value(),
             description=self.description.text(),
+            active=self.active.isChecked(),
         )
         # For edits, omit image_data unless the user deliberately changed it.
         # This keeps an existing image intact when other product fields change.
@@ -291,13 +297,11 @@ class ProductsPage(QWidget):
         filter_grid.addWidget(QLabel("ID desde"), 1, 6)
         filter_grid.addWidget(self.id_min, 1, 7)
 
-        self.price_min = QLineEdit()
+        self.price_min = make_money_edit(placeholder="0", allow_empty=True, default="")
         self.price_min.setObjectName("productFilter")
-        self.price_min.setPlaceholderText("0,00")
         self.price_min.setClearButtonEnabled(True)
-        self.price_max = QLineEdit()
+        self.price_max = make_money_edit(placeholder="0", allow_empty=True, default="")
         self.price_max.setObjectName("productFilter")
-        self.price_max.setPlaceholderText("0,00")
         self.price_max.setClearButtonEnabled(True)
         self.price_min.editingFinished.connect(self._reset_and_refresh)
         self.price_max.editingFinished.connect(self._reset_and_refresh)

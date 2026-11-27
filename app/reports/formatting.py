@@ -14,7 +14,15 @@ def format_value(value, kind: str) -> str:
     if value is None:
         return ""
     if kind == "money":
-        return f"${Decimal(str(value)):,.2f}"
+        amount = Decimal(str(value)).quantize(Decimal("0.01"))
+        integer_part = int(amount)
+        grouped = f"{integer_part:,}".replace(",", ".")
+        if amount < 0 and integer_part == 0:
+            grouped = "-0"
+        if amount == Decimal(integer_part):
+            return f"${grouped}"
+        cents = f"{abs(amount):.2f}".split(".", 1)[1]
+        return f"${grouped},{cents}"
     if kind == "percent":
         return f"{Decimal(str(value)):,.2f}%"
     if kind == "integer":

@@ -61,6 +61,7 @@ class SaleService(BaseService):
         notes="",
         customer_name="",
         customer_phone="",
+        customer_email="",
         customer_address="",
         delivery_status: str = "PENDIENTE",
         sale_date: datetime | None = None,
@@ -131,6 +132,7 @@ class SaleService(BaseService):
                 delivery_status=delivery_status,
                 customer_name=customer_name.strip(),
                 customer_phone=customer_phone.strip(),
+                customer_email=customer_email.strip(),
                 customer_address=customer_address.strip(),
                 notes=notes.strip(),
             )
@@ -229,6 +231,8 @@ class SaleService(BaseService):
         if not items:
             return {
                 "line_totals": [],
+                "line_costs": [],
+                "unit_costs": [],
                 "subtotal": Decimal("0.00"),
                 "total": Decimal("0.00"),
                 "cogs": Decimal("0.00"),
@@ -277,8 +281,13 @@ class SaleService(BaseService):
                         f"No hay suficiente stock para '{product.name}'. Disponible: {product.stock_current}."
                     )
 
+            line_costs = []
+            unit_costs = []
             for product, qty, *_ in normalized:
-                total_cogs += self.inventory.estimate_fifo_cost(session, product, qty)
+                line_cost = self.inventory.estimate_fifo_cost(session, product, qty)
+                line_costs.append(line_cost)
+                unit_costs.append(money(line_cost / Decimal(qty)))
+                total_cogs += line_cost
 
             financials = sale_financials(
                 money(subtotal),
@@ -292,6 +301,8 @@ class SaleService(BaseService):
             )
             return {
                 "line_totals": line_totals,
+                "line_costs": line_costs,
+                "unit_costs": unit_costs,
                 "subtotal": money(subtotal),
                 "total": financials["total"],
                 "cogs": money(total_cogs),
@@ -346,6 +357,7 @@ class SaleService(BaseService):
                 "shipping_payer": sale.shipping_payer,
                 "customer_name": sale.customer_name,
                 "customer_phone": sale.customer_phone,
+                "customer_email": sale.customer_email,
                 "customer_address": sale.customer_address,
             }
 

@@ -41,7 +41,7 @@ def test_main_window_registers_reports_page_lazily():
     assert "LazyPageHost" in source
 
 
-def test_reports_page_constructs_when_qt_is_available(monkeypatch):
+def test_reports_page_constructs_when_qt_is_available(tmp_path, monkeypatch):
     if importlib.util.find_spec("PySide6") is None:
         pytest.skip("PySide6 no está instalado en el entorno de validación.")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -49,13 +49,12 @@ def test_reports_page_constructs_when_qt_is_available(monkeypatch):
     from app.reports.service import ReportService
     from app.widgets.reports_page import ReportsPage
     from app.database import create_database_engine, create_session_factory, initialize_database
-    from pathlib import Path
 
     app = QApplication.instance() or QApplication([])
     engine = create_database_engine("sqlite+pysqlite:///:memory:")
     initialize_database(engine)
     service = ReportService(create_session_factory(engine))
-    page = ReportsPage(service, Path("/tmp/tecnocity-test-exports"))
+    page = ReportsPage(service, tmp_path / "tecnocity-test-exports")
     assert page.report_combo.count() == 8
     assert page.period_combo.count() == 9
     assert page.table.isSortingEnabled()

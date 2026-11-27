@@ -130,6 +130,7 @@ class Sale(Base):
     delivery_status: Mapped[str] = mapped_column(String(30), default="PENDIENTE", index=True)
     customer_name: Mapped[str] = mapped_column(String(160), default="")
     customer_phone: Mapped[str] = mapped_column(String(60), default="")
+    customer_email: Mapped[str] = mapped_column(String(160), default="")
     customer_address: Mapped[str] = mapped_column(String(300), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

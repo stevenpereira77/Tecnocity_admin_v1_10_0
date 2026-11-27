@@ -4,10 +4,11 @@ from datetime import datetime
 from decimal import Decimal
 
 from PySide6.QtCore import QDate, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QPainter, QBrush, QPen
+from PySide6.QtGui import QColor, QCursor, QPainter, QBrush, QPen
 from PySide6.QtCharts import (
     QBarCategoryAxis,
     QBarSet,
+    QCategoryAxis,
     QChart,
     QChartView,
     QHorizontalBarSeries,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -180,7 +182,7 @@ class DashboardPage(QWidget):
         charts_grid.setHorizontalSpacing(14)
         charts_grid.setVerticalSpacing(14)
 
-        self.trend_chart = self._chart_view("Tendencia de ventas, utilidad y gastos")
+        self.trend_chart = self._chart_view("Tendencia de ventas, utilidad, gastos e inversión")
         self.payment_chart = self._chart_view("Ventas por método de pago")
         self.products_chart = self._chart_view("Productos más vendidos por valor")
         self.expenses_chart = self._chart_view("Gastos por categoría")
@@ -287,7 +289,8 @@ class DashboardPage(QWidget):
             for series_index, series in enumerate(chart.series()):
                 color = p.chart_series[series_index % len(p.chart_series)]
                 if isinstance(series, QLineSeries):
-                    pen = QPen(QColor(color), 2)
+                    pen = QPen(QColor(color), 2.2)
+                    pen.setStyle(series.pen().style())
                     series.setPen(pen)
                 if isinstance(series, QHorizontalBarSeries):
                     for bar_set in series.barSets():
@@ -422,100 +425,179 @@ class DashboardPage(QWidget):
         return chart
 
     def _draw_trend(self, rows: list[dict]) -> None:
-        chart = self._clear_chart(self.trend_chart, "Ventas, utilidad y gastos")
+        chart = self._clear_chart(self.trend_chart, "Ventas, ganancia, gastos e inversión")
         p = self._theme_palette
-        labels = [row["label"] for row in rows]
-        sales = QLineSeries()
-        sales.setName("Ventas")
-        sales.setPen(QPen(QColor(p.chart_series[0]), 2))
-        profit = QLineSeries()
-        profit.setName("Ganancia")
-        profit.setPen(QPen(QColor(p.chart_series[1]), 2))
-        expenses = QLineSeries()
-        expenses.setName("Gastos")
-        expenses.setPen(QPen(QColor(p.chart_series[2]), 2))
-        for index, row in enumerate(rows):
-            sales.append(index, float(row["sales"]))
-            profit.append(index, float(row["profit"]))
-            expenses.append(index, float(row["expenses"]))
-        for series in (sales, profit, expenses):
-            series.setPointsVisible(True)
-            chart.addSeries(series)
+        if not rows:
+            chart.setTitle("Tendencia · sin datos en el período")
+            self._style_chart(chart)
+            return
 
-        axis_x = QBarCategoryAxis()
-        axis_x.append(labels)
+        labels = [row["label"] for row in rows]
+        specs = [
+            ("Ventas", "sales", p.chart_series[0], Qt.PenStyle.SolidLine),
+            ("Ganancia", "profit", p.chart_series[1], Qt.PenStyle.SolidLine),
+            ("Gastos", "expenses", p.chart_series[2], Qt.PenStyle.SolidLine),
+            ("Inversión", "purchases", p.chart_series[3], Qt.PenStyle.DashLine),
+        ]
+        series_list: list[QLineSeries] = []
+        all_values: list[float] = []
+        for title, key, color, pen_style in specs:
+            line = QLineSeries()
+            line.setName(title)
+            pen = QPen(QColor(color), 2.2)
+            pen.setStyle(pen_style)
+            line.setPen(pen)
+            line.setPointsVisible(len(rows) <= 35)
+            for index, row in enumerate(rows):
+                val = float(row.get(key, 0))
+                line.append(index, val)
+                all_values.append(val)
+            line.hovered.connect(
+                lambda point, state, series_name=title, value_key=key, bucket_rows=rows: self._show_trend_tooltip(
+                    point, state, series_name, value_key, bucket_rows
+                )
+            )
+            chart.addSeries(line)
+            series_list.append(line)
+
+        if len(rows) <= 14:
+            axis_x = QBarCategoryAxis()
+            axis_x.append(labels)
+        else:
+            axis_x = QCategoryAxis()
+            axis_x.setLabelsPosition(QCategoryAxis.AxisLabelsPosition.AxisLabelsPositionOnValue)
+            axis_x.setRange(-0.5, len(rows) - 0.5)
+            step = max(1, (len(rows) - 1) // 7)
+            tick_indices = list(range(0, len(rows), step))
+            if tick_indices[-1] != len(rows) - 1:
+                tick_indices.append(len(rows) - 1)
+            for idx in tick_indices:
+                axis_x.append(labels[idx], idx)
+
         axis_y = QValueAxis()
         axis_y.setLabelFormat("%.0f")
-        maximum = max(
-            [abs(float(row["sales"])) for row in rows]
-            + [abs(float(row["profit"])) for row in rows]
-            + [abs(float(row["expenses"])) for row in rows]
-            + [1.0]
-        )
-        axis_y.setRange(-maximum * 1.05, maximum * 1.15)
+        axis_y.setTickCount(6)
+        min_val = min([0.0] + all_values)
+        max_val = max([1.0] + all_values)
+        lower = min_val * 1.15 if min_val < 0 else 0.0
+        upper = max_val * 1.15
+        axis_y.setRange(lower, upper)
         chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
         chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
-        for series in (sales, profit, expenses):
+        for series in series_list:
             series.attachAxis(axis_x)
             series.attachAxis(axis_y)
         chart.legend().setVisible(True)
         chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
         self._style_chart(chart)
 
+    @staticmethod
+    def _show_trend_tooltip(point, state: bool, series_name: str, value_key: str, rows: list[dict]) -> None:
+        if not state or not rows:
+            QToolTip.hideText()
+            return
+        idx = max(0, min(len(rows) - 1, round(point.x())))
+        row = rows[idx]
+        amount = row.get(value_key, Decimal("0.00"))
+        QToolTip.showText(
+            QCursor.pos(),
+            f"{row['label']} · {series_name}: {fmt_money(amount)}",
+        )
+
     def _draw_payment_chart(self, rows: list[dict]) -> None:
         chart = self._clear_chart(self.payment_chart, "Distribución de ventas")
         p = self._theme_palette
+        if not rows:
+            chart.setTitle("No hay ventas en el período seleccionado")
+            chart.legend().setVisible(False)
+            self._style_chart(chart)
+            return
+
         series = QPieSeries()
+        series.setHoleSize(0.42)
         total = sum((Decimal(str(row["value"])) for row in rows), Decimal("0"))
+        slice_meta: dict[object, tuple[str, Decimal, Decimal]] = {}
         for row in rows[:7]:
             value = Decimal(str(row["value"]))
-            slice_ = series.append(str(row["name"]), float(value))
             percent = pct(value, total)
-            slice_.setLabel(f"{row['name']} · {percent}%")
-            slice_.setLabelVisible(True)
+            legend_text = f"{row['name']} · {fmt_money(value)} ({percent}%)"
+            slice_ = series.append(legend_text, float(value))
+            slice_.setLabel(f"{percent}%")
+            slice_.setLabelVisible(percent >= Decimal("8"))
             slice_color = p.chart_series[(len(series.slices()) - 1) % len(p.chart_series)]
             slice_.setColor(QColor(slice_color))
             slice_.setBorderColor(QColor(p.chart_bg))
             slice_.setBorderWidth(1)
             slice_.setLabelColor(QColor(p.chart_text))
-        if not rows:
-            chart.setTitle("No hay ventas en el período seleccionado")
-        else:
-            chart.addSeries(series)
-        chart.legend().setVisible(False)
+            slice_meta[slice_] = (str(row["name"]), value, percent)
+
+        series.hovered.connect(
+            lambda slc, state, meta=slice_meta: (
+                QToolTip.showText(
+                    QCursor.pos(),
+                    f"{meta[slc][0]}\n{fmt_money(meta[slc][1])} ({meta[slc][2]}%)",
+                )
+                if state and slc in meta
+                else QToolTip.hideText()
+            )
+        )
+        chart.addSeries(series)
+        chart.legend().setVisible(True)
+        chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
         self._style_chart(chart)
 
     def _draw_horizontal_bar(self, view: QChartView, title: str, rows: list[dict], value_key: str) -> None:
         chart = self._clear_chart(view, title)
         p = self._theme_palette
+        limited = rows[:6]
+        if not limited:
+            chart.setTitle(f"{title} · sin datos")
+            chart.legend().setVisible(False)
+            self._style_chart(chart)
+            return
+
         bar = QHorizontalBarSeries()
         value_set = QBarSet("Valor")
         bar_color = p.chart_series[0] if value_key == "revenue" else p.chart_series[2]
         value_set.setColor(QColor(bar_color))
         value_set.setBorderColor(QColor(bar_color))
         labels = []
-        limited = rows[:6]
-        for row in reversed(limited):
+        ordered = list(reversed(limited))
+        for row in ordered:
             labels.append(str(row["name"])[:24])
             value_set.append(float(row[value_key]))
         bar.append(value_set)
+        bar.hovered.connect(
+            lambda status, index, _barset, data=ordered, key=value_key: self._show_bar_tooltip(
+                status, index, data, key
+            )
+        )
         chart.addSeries(bar)
-        if labels:
-            axis_y = QBarCategoryAxis()
-            axis_y.append(labels)
-            axis_x = QValueAxis()
-            axis_x.setLabelFormat("%.0f")
-            maximum = max(float(row[value_key]) for row in limited) or 1.0
-            axis_x.setRange(0, maximum * 1.15)
-            chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
-            chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
-            bar.attachAxis(axis_y)
-            bar.attachAxis(axis_x)
-            chart.legend().setVisible(False)
-        else:
-            chart.setTitle(f"{title} · sin datos")
-            chart.legend().setVisible(False)
+
+        axis_y = QBarCategoryAxis()
+        axis_y.append(labels)
+        axis_x = QValueAxis()
+        axis_x.setLabelFormat("%.0f")
+        axis_x.setTickCount(5)
+        maximum = max(float(row[value_key]) for row in limited) or 1.0
+        axis_x.setRange(0, maximum * 1.18)
+        chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
+        chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
+        bar.attachAxis(axis_y)
+        bar.attachAxis(axis_x)
+        chart.legend().setVisible(False)
         self._style_chart(chart)
+
+    @staticmethod
+    def _show_bar_tooltip(status: bool, index: int, rows: list[dict], value_key: str) -> None:
+        if not status or not (0 <= index < len(rows)):
+            QToolTip.hideText()
+            return
+        row = rows[index]
+        text = f"{row['name']}\n{fmt_money(row[value_key])}"
+        if value_key == "revenue" and "units" in row and "profit" in row:
+            text += f"\nUnidades: {row['units']} · Ganancia: {fmt_money(row['profit'])}"
+        QToolTip.showText(QCursor.pos(), text)
 
     def _fill_products_table(self, rows: list[dict]) -> None:
         self.products_table.setRowCount(0)
@@ -581,6 +663,12 @@ class DashboardPage(QWidget):
         self._set_card("average_ticket", fmt_money(current["average_ticket"]), changes["average_ticket"])
         self._set_card("operations", str(current["operations"]), Decimal("0"))
         self._set_card("inventory", fmt_money(inventory["value"]), Decimal("0"))
+        invested_total = inventory.get("invested", Decimal("0.00"))
+        invested_period = inventory.get("invested_period", Decimal("0.00"))
+        cogs_sold_all = inventory.get("cogs_sold_all", Decimal("0.00"))
+        self.cards["inventory"]["trend"].setText(
+            f"Invertido histórico: {fmt_money(invested_total)}"
+        )
         self._set_card("products_count", str(inventory["products_count"]), Decimal("0"))
 
         self._draw_trend(data["trend"])
@@ -598,10 +686,12 @@ class DashboardPage(QWidget):
             self.stock_alert.setText("✓ Inventario sin alertas de stock")
 
         self.operation_summary.setText(
-            f"Inventario valorizado: <b>{fmt_money(inventory['value'])}</b><br>"
-            f"Inversión histórica en compras: <b>{fmt_money(inventory['invested'])}</b><br>"
-            f"Domicilios pagados por Tecnocity: <b>{fmt_money(shipping['store_cost'])}</b><br>"
-            f"Domicilios cobrados al cliente: <b>{fmt_money(shipping['customer_charged'])}</b>"
+            f"Inventario actual en bodega (costo FIFO): <b>{fmt_money(inventory['value'])}</b><br>"
+            f"Inversión histórica total en compras: <b>{fmt_money(invested_total)}</b> "
+            f"(en este período: <b>{fmt_money(invested_period)}</b>)<br>"
+            f"Costo de mercancía ya vendida (COGS histórico): <b>{fmt_money(cogs_sold_all)}</b><br>"
+            f"Domicilios pagados por Tecnocity: <b>{fmt_money(shipping['store_cost'])}</b> · "
+            f"cobrados al cliente: <b>{fmt_money(shipping['customer_charged'])}</b>"
         )
 
         gross = current["gross_profit"]

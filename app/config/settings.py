@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 
-from app.utils.paths import project_root
+from app.utils.paths import app_data_root, project_root
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,14 +28,17 @@ class AppSettings:
     @classmethod
     def load(cls) -> "AppSettings":
         root = project_root()
-        data_dir = Path(os.getenv("TECNOCITY_DATA_DIR", str(root / "data")))
-        logs_dir = Path(os.getenv("TECNOCITY_LOGS_DIR", str(root / "logs")))
+        runtime_root = app_data_root()
+        data_dir = Path(os.getenv("TECNOCITY_DATA_DIR", str(runtime_root / "data")))
+        logs_dir = Path(os.getenv("TECNOCITY_LOGS_DIR", str(runtime_root / "logs")))
         assets_dir = Path(os.getenv("TECNOCITY_ASSETS_DIR", str(root / "assets")))
         config_dir = data_dir / "config"
         backups_dir = data_dir / "backups"
         google_dir = config_dir / "google"
-        for directory in (data_dir, logs_dir, assets_dir, config_dir, backups_dir, google_dir):
+        for directory in (data_dir, logs_dir, config_dir, backups_dir, google_dir):
             directory.mkdir(parents=True, exist_ok=True)
+        if not assets_dir.exists():
+            assets_dir.mkdir(parents=True, exist_ok=True)
         database_path = data_dir / "tecnocity_admin.db"
         return cls(
             app_name="Tecnocity Admin",

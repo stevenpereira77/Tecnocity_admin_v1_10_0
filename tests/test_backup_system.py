@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from pathlib import Path
@@ -9,7 +10,7 @@ from app.config import AppSettings, SettingsStore
 
 
 def _make_sqlite(path: Path, value: str) -> None:
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute("create table if not exists sample (value text not null)")
         conn.execute("delete from sample")
         conn.execute("insert into sample(value) values (?)", (value,))
@@ -50,7 +51,7 @@ def test_local_backup_creates_valid_snapshot_and_history(tmp_path):
     result = manager.backup_now(reason="test")
     assert result.status is BackupStatus.SUCCESS
     assert result.local_path is not None and result.local_path.exists()
-    with sqlite3.connect(result.local_path) as conn:
+    with closing(sqlite3.connect(result.local_path)) as conn:
         assert conn.execute("select value from sample").fetchone()[0] == "original"
         assert conn.execute("pragma integrity_check").fetchone()[0] == "ok"
     entries = manager.history.list()
@@ -65,7 +66,7 @@ def test_restore_creates_safety_copy_and_restores_database(tmp_path):
     source = manager.create_local_snapshot()
     _make_sqlite(db, "after")
     safety = manager.restore_local(source)
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("select value from sample").fetchone()[0] == "before"
         assert conn.execute("pragma integrity_check").fetchone()[0] == "ok"
     assert safety.exists()

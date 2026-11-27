@@ -20,6 +20,7 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("delivery_status", "VARCHAR(30) NOT NULL DEFAULT 'PENDIENTE'"),
         ("customer_name", "VARCHAR(160) NOT NULL DEFAULT ''"),
         ("customer_phone", "VARCHAR(60) NOT NULL DEFAULT ''"),
+        ("customer_email", "VARCHAR(160) NOT NULL DEFAULT ''"),
         ("customer_address", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ("cancelled_at", "DATETIME NULL"),
         ("cancellation_reason", "VARCHAR(250) NOT NULL DEFAULT ''"),

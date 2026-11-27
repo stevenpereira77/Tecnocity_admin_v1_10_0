@@ -137,6 +137,7 @@ class ProductService(BaseService):
         image_path: str = "",
         image_data: bytes | None = None,
         image_thumbnail_data: bytes | None = None,
+        active: bool = True,
     ) -> Product:
         sku = sku.strip().upper()
         name = name.strip()
@@ -168,10 +169,17 @@ class ProductService(BaseService):
                 image_thumbnail_data=stored_thumbnail_data,
                 sale_price=price,
                 stock_min=int(stock_min),
+                active=bool(active),
             )
             session.add(product)
             session.flush()
-            self._audit(session, "CREAR", "PRODUCTO", product.id, f"SKU={product.sku}; nombre={product.name}")
+            self._audit(
+                session,
+                "CREAR",
+                "PRODUCTO",
+                product.id,
+                f"SKU={product.sku}; nombre={product.name}; activo={product.active}",
+            )
             session.commit()
             session.refresh(product)
             return product
@@ -204,6 +212,9 @@ class ProductService(BaseService):
 
             if "stock_min" in data:
                 product.stock_min = max(0, int(data["stock_min"]))
+
+            if "active" in data:
+                product.active = bool(data["active"])
 
             for key in ("category", "brand", "description", "image_path"):
                 if key in data:

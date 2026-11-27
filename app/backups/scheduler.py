@@ -22,16 +22,23 @@ class WindowsBackupScheduler:
     def supported(self) -> bool:
         return os.name == "nt"
 
+    def _scheduled_command(self) -> tuple[bool, str]:
+        if getattr(sys, "frozen", False):
+            return True, f'"{Path(sys.executable).resolve()}" --backup-now'
+        run_script = self.project_root / "run.py"
+        if not run_script.exists():
+            return False, f"No se encontró el archivo de ejecución: {run_script}"
+        python_exe = Path(sys.executable)
+        return True, f'"{python_exe}" "{run_script}" --backup-now'
+
     def install(self, time_24h: str) -> tuple[bool, str]:
         if not self.supported:
             return False, "La programación automática de Windows solo está disponible en Windows."
         if not _valid_time(time_24h):
             return False, "La hora debe tener el formato HH:MM."
-        run_script = self.project_root / "run.py"
-        if not run_script.exists():
-            return False, f"No se encontró el archivo de ejecución: {run_script}"
-        python_exe = Path(sys.executable)
-        task_command = f'"{python_exe}" "{run_script}" --backup-now'
+        ok, task_command = self._scheduled_command()
+        if not ok:
+            return False, task_command
         args = [
             "schtasks",
             "/Create",

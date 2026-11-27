@@ -1,7 +1,7 @@
 from __future__ import annotations
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QTableWidget, QVBoxLayout, QWidget
 from app.services import StoreService
-from .ui_helpers import add_row, add_table_columns, fmt_money, make_lineedit, make_money_edit, show_error, show_info
+from .ui_helpers import add_row, add_table_columns, fmt_money, make_lineedit, make_money_edit, parse_money, show_error, show_info
 
 class ExpensesPage(QWidget):
     def __init__(self, service: StoreService):
@@ -21,8 +21,5 @@ class ExpensesPage(QWidget):
     def save(self):
         try:
             direct=self.direct.currentIndex()==1; sale_id=self.sale.currentData() if direct else None
-            expense=self.service.register_expense(category=self.category.currentText(),description=self.description.text(),amount=self._money(self.amount),direct_sale=direct,sale_id=sale_id,notes=self.notes.text()); show_info(self,f"Gasto registrado por {fmt_money(expense.amount)}."); self.description.clear(); self.amount.setText("0.00"); self.notes.clear(); self.refresh()
+            expense=self.service.register_expense(category=self.category.currentText(),description=self.description.text(),amount=parse_money(self.amount.text()),direct_sale=direct,sale_id=sale_id,notes=self.notes.text()); show_info(self,f"Gasto registrado por {fmt_money(expense.amount)}."); self.description.clear(); self.amount.setText("0"); self.notes.clear(); self.refresh()
         except Exception as exc: show_error(self,str(exc))
-    @staticmethod
-    def _money(edit):
-        text=edit.text().strip() or "0"; return text.replace(".","").replace(",",".") if "," in text else text

@@ -56,6 +56,10 @@ QPushButton:disabled, QToolButton:disabled { color: __THEME_DISABLED_TEXT__; bac
 #secondaryButton:hover, #resetThemeButton:hover { background: __THEME_SECONDARY_HOVER__; }
 #dangerButton { background: __THEME_SURFACE__; color: __THEME_DANGER__; border-color: __THEME_DANGER_BORDER__; }
 #dangerButton:hover { background: __THEME_DANGER_BG__; }
+#cartQtyButton { background: __THEME_SECONDARY_BG__; color: __THEME_TEXT__; border-color: __THEME_BORDER_STRONG__; min-height: 26px; min-width: 28px; padding: 0 6px; border-radius: 6px; }
+#cartQtyButton:hover { background: __THEME_SECONDARY_HOVER__; border-color: __THEME_FOCUS__; }
+#cartRemoveButton { background: __THEME_SURFACE__; color: __THEME_DANGER__; border-color: __THEME_DANGER_BORDER__; min-height: 26px; padding: 0 10px; border-radius: 6px; }
+#cartRemoveButton:hover { background: __THEME_DANGER_BG__; }
 #themeCardButton { background: transparent; border: 0; min-height: 32px; padding: 0 4px; color: __THEME_TEXT__; }
 #themeCardButton:hover, #themeCardButton:pressed { background: transparent; border-color: transparent; }
 
@@ -106,6 +110,15 @@ QFormLayout QLabel { color: __THEME_TEXT_MUTED__; font-weight: 600; }
 #totalLabel, #metricValue { color: __THEME_TEXT__; font-weight: 800; }
 #summaryLabel { color: __THEME_TEXT_MUTED__; font-size: 13px; font-weight: 700; }
 #profitLabel { color: __THEME_SUCCESS__; font-size: 14px; font-weight: 800; }
+#profitLabel[state="warning"] { color: __THEME_WARNING__; }
+#profitLabel[state="loss"] { color: __THEME_DANGER__; }
+#lossAlertBanner { border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700; }
+#lossAlertBanner[state="warning"] { color: __THEME_WARNING__; background: __THEME_WARNING_BG__; border: 1px solid __THEME_WARNING_BORDER__; }
+#lossAlertBanner[state="loss"] { color: __THEME_DANGER__; background: __THEME_DANGER_BG__; border: 1px solid __THEME_DANGER_BORDER__; }
+#changeLabel { font-size: 13px; font-weight: 800; padding: 6px 10px; border-radius: 8px; }
+#changeLabel[state="ok"] { color: __THEME_SUCCESS__; background: __THEME_SUCCESS_BG__; border: 1px solid __THEME_SUCCESS_BORDER__; }
+#changeLabel[state="error"] { color: __THEME_DANGER__; background: __THEME_DANGER_BG__; border: 1px solid __THEME_DANGER_BORDER__; }
+#changeLabel[state="neutral"] { color: __THEME_TEXT_MUTED__; background: __THEME_SURFACE_ALT__; border: 1px solid __THEME_BORDER__; }
 #alertText { color: __THEME_WARNING__; font-size: 15px; font-weight: 800; padding-bottom: 4px; }
 #dashboardRange, #reportRange { color: __THEME_TEXT_MUTED__; font-size: 12px; padding: 0 2px 2px 2px; }
 #dashboardRange[state="error"] { color: __THEME_DANGER__; background: __THEME_DANGER_BG__; border: 1px solid __THEME_DANGER_BORDER__; border-radius: 8px; padding: 6px 8px; }

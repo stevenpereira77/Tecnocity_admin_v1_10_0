@@ -322,8 +322,17 @@ class ReportingService(BaseService):
                 .where(*self._range_clause(Expense.expense_date, start, end), Expense.direct_sale.is_(False))
                 .group_by(expense_bucket_expr)
             ).all()
+            purchase_bucket_expr = func.strftime("%Y-%m", Purchase.purchase_date) if monthly else func.strftime("%Y-%m-%d", Purchase.purchase_date)
+            trend_purchases = session.execute(
+                select(
+                    purchase_bucket_expr.label("bucket"),
+                    func.coalesce(func.sum(Purchase.total), 0).label("purchases"),
+                )
+                .where(*self._range_clause(Purchase.purchase_date, start, end))
+                .group_by(purchase_bucket_expr)
+            ).all()
             trend_map: dict[str, dict[str, Decimal | int]] = defaultdict(
-                lambda: {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "operations": 0}
+                lambda: {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "purchases": ZERO, "operations": 0}
             )
             for row in trend_sales:
                 key = str(row.bucket)
@@ -332,6 +341,8 @@ class ReportingService(BaseService):
                 trend_map[key]["operations"] = int(row.operations or 0)
             for row in trend_expenses:
                 trend_map[str(row.bucket)]["expenses"] = money(row.expenses or 0)
+            for row in trend_purchases:
+                trend_map[str(row.bucket)]["purchases"] = money(row.purchases or 0)
 
             trend: list[dict] = []
             cursor = start.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -339,13 +350,13 @@ class ReportingService(BaseService):
                 cursor = cursor.replace(day=1)
                 while cursor <= end:
                     key = cursor.strftime("%Y-%m")
-                    row = trend_map.get(key, {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "operations": 0})
+                    row = trend_map.get(key, {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "purchases": ZERO, "operations": 0})
                     trend.append({"key": key, "label": self._bucket_label(key, True), **row})
                     cursor = cursor.replace(year=cursor.year + (1 if cursor.month == 12 else 0), month=(1 if cursor.month == 12 else cursor.month + 1))
             else:
                 while cursor <= end:
                     key = cursor.strftime("%Y-%m-%d")
-                    row = trend_map.get(key, {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "operations": 0})
+                    row = trend_map.get(key, {"sales": ZERO, "profit": ZERO, "expenses": ZERO, "purchases": ZERO, "operations": 0})
                     trend.append({"key": key, "label": self._bucket_label(key, False), **row})
                     cursor += timedelta(days=1)
 
@@ -381,6 +392,15 @@ class ReportingService(BaseService):
                 session.scalar(select(func.coalesce(func.sum(InventoryLayer.remaining_quantity * InventoryLayer.unit_cost), 0))) or 0
             )
             invested = money(session.scalar(select(func.coalesce(func.sum(Purchase.total), 0))) or 0)
+            invested_period = money(
+                session.scalar(
+                    select(func.coalesce(func.sum(Purchase.total), 0))
+                    .where(*self._range_clause(Purchase.purchase_date, start, end))
+                ) or 0
+            )
+            cogs_gross_all = money(session.scalar(select(func.coalesce(func.sum(Sale.cogs), 0))) or 0)
+            cogs_returned_all = money(session.scalar(select(func.coalesce(func.sum(SaleReturn.cogs_returned), 0))) or 0)
+            cogs_sold_all = money(cogs_gross_all - cogs_returned_all)
             products_count = int(session.scalar(select(func.count(Product.id)).where(Product.active.is_(True))) or 0)
             low_products = list(
                 session.scalars(
@@ -434,6 +454,8 @@ class ReportingService(BaseService):
                 "inventory": {
                     "value": inventory_value,
                     "invested": invested,
+                    "invested_period": invested_period,
+                    "cogs_sold_all": cogs_sold_all,
                     "products_count": products_count,
                     "low_stock": low_count,
                     "out_of_stock": out_count,

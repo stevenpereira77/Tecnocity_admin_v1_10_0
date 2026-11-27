@@ -4,7 +4,7 @@ import math
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget, QVBoxLayout, QWidget
 
 from app.services import StoreService
 from .ui_helpers import add_row, add_table_columns, fmt_money, show_error, show_info
@@ -78,6 +78,35 @@ class InventoryPage(QWidget):
         head.addWidget(b)
         layout.addLayout(head)
 
+        self.summary_cards: dict[str, dict[str, QLabel]] = {}
+        summary_grid = QGridLayout()
+        summary_grid.setHorizontalSpacing(12)
+        summary_grid.setVerticalSpacing(10)
+        card_specs = [
+            ("Inventario actual (costo)", "inventory_value", "metricCardAmber", "Stock actual en bodega (baja al vender)"),
+            ("Inversión histórica total", "total_invested", "metricCardBlue", "Total acumulado en compras (no baja al vender)"),
+            ("Costo recuperado (vendido)", "total_cogs_sold", "metricCardTeal", "Costo FIFO de mercancía ya vendida"),
+            ("Valor potencial en venta", "potential_sale_value", "metricCardGreen", "Ganancia potencial en stock: $ 0"),
+        ]
+        for col, (title_text, key, obj_name, subtitle_text) in enumerate(card_specs):
+            card = QGroupBox()
+            card.setObjectName(obj_name)
+            box = QVBoxLayout(card)
+            box.setContentsMargins(12, 10, 12, 10)
+            lbl = QLabel(title_text)
+            lbl.setObjectName("metricLabel")
+            val = QLabel("$ 0")
+            val.setObjectName("metricValue")
+            hint = QLabel(subtitle_text)
+            hint.setObjectName("metricTrend")
+            hint.setWordWrap(True)
+            box.addWidget(lbl)
+            box.addWidget(val)
+            box.addWidget(hint)
+            self.summary_cards[key] = {"value": val, "hint": hint}
+            summary_grid.addWidget(card, 0, col)
+        layout.addLayout(summary_grid)
+
         self.table = QTableWidget()
         add_table_columns(self.table, ["Foto", "SKU", "Producto", "Stock", "Mínimo", "Valor FIFO", "Estado"])
         self.table.setColumnWidth(0, 82)
@@ -113,9 +142,21 @@ class InventoryPage(QWidget):
             self._page = min(max(1, self._page), page_count)
             rows = self.service.inventory_rows(limit=self.PAGE_SIZE, offset=(self._page - 1) * self.PAGE_SIZE)
             movements = self.service.movements(limit=100)
+            summary = self.service.inventory_summary()
         except Exception as exc:
             show_error(self, str(exc))
             return
+
+        self.summary_cards["inventory_value"]["value"].setText(fmt_money(summary["inventory_value"]))
+        self.summary_cards["inventory_value"]["hint"].setText(
+            f"{summary['total_units']:,} unidades en bodega (baja al vender)".replace(",", ".")
+        )
+        self.summary_cards["total_invested"]["value"].setText(fmt_money(summary["total_invested"]))
+        self.summary_cards["total_cogs_sold"]["value"].setText(fmt_money(summary["total_cogs_sold"]))
+        self.summary_cards["potential_sale_value"]["value"].setText(fmt_money(summary["potential_sale_value"]))
+        self.summary_cards["potential_sale_value"]["hint"].setText(
+            f"Ganancia potencial en stock: {fmt_money(summary['projected_profit_in_stock'])}"
+        )
 
         self.table.setRowCount(0)
         self._visible_inventory_rows = list(rows)

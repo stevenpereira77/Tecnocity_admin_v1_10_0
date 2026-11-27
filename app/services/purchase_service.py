@@ -5,7 +5,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Iterable
 
-from app.calculations.financial import money
+from sqlalchemy import select
+
+from app.calculations.financial import money, pct
 from app.core.exceptions import ValidationError
 from app.models import InventoryMovement, Product, Purchase, PurchaseItem
 from app.services.base_service import BaseService
@@ -48,8 +50,9 @@ class PurchaseService(BaseService):
                 unit = money(item["unit_cost"])
                 if qty <= 0 or unit < 0:
                     raise ValidationError("Cantidad y costo unitario deben ser válidos.")
+                active_override = item.get("active") if "active" in item else None
                 total = money(unit * qty)
-                normalized.append((product, qty, unit, total))
+                normalized.append((product, qty, unit, total, active_override))
                 subtotal += total
 
             subtotal = money(subtotal)
@@ -70,7 +73,7 @@ class PurchaseService(BaseService):
 
             burden = money(shipping + other)
             allocated = Decimal("0.00")
-            for index, (product, qty, unit, total_line) in enumerate(normalized):
+            for index, (product, qty, unit, total_line, active_override) in enumerate(normalized):
                 if index == len(normalized) - 1:
                     allocated_line = money(burden - allocated)
                 elif subtotal == 0:
@@ -80,6 +83,9 @@ class PurchaseService(BaseService):
                 allocated += allocated_line
 
                 effective_unit = money((total_line + allocated_line) / qty)
+                if active_override is not None and bool(active_override) != bool(product.active):
+                    product.active = bool(active_override)
+                    self._audit(session, "CAMBIAR_ESTADO", "PRODUCTO", product.id, f"activo={product.active}; origen=compra")
                 purchase_item = PurchaseItem(
                     purchase_id=purchase.id,
                     product_id=product.id,
@@ -126,6 +132,8 @@ class PurchaseService(BaseService):
             raise ValidationError("Los gastos de compra no pueden ser negativos.")
         subtotal = Decimal("0.00")
         line_totals = []
+        product_ids: list[int] = []
+        parsed_items: list[tuple[int | None, int, Decimal]] = []
         for item in items:
             qty = int(item["quantity"])
             unit = money(item["unit_cost"])
@@ -134,9 +142,49 @@ class PurchaseService(BaseService):
             total = money(unit * qty)
             subtotal += total
             line_totals.append(total)
+            raw_pid = item.get("product_id")
+            pid = int(raw_pid) if raw_pid is not None else None
+            if pid is not None:
+                product_ids.append(pid)
+            parsed_items.append((pid, qty, total))
+
         subtotal = money(subtotal)
+        burden = money(shipping + other)
+        total_purchase = money(subtotal + burden)
+
+        sale_prices_by_id: dict[int, Decimal] = {}
+        if product_ids:
+            with self._session() as session:
+                rows = session.execute(
+                    select(Product.id, Product.sale_price).where(Product.id.in_(set(product_ids)))
+                ).all()
+                sale_prices_by_id = {int(pid): money(price) for pid, price in rows}
+
+        effective_unit_costs: list[Decimal] = []
+        sale_prices: list[Decimal] = []
+        projected_revenue = Decimal("0.00")
+        allocated = Decimal("0.00")
+        for index, (pid, qty, total_line) in enumerate(parsed_items):
+            if index == len(parsed_items) - 1:
+                allocated_line = money(burden - allocated)
+            elif subtotal == 0:
+                allocated_line = Decimal("0.00")
+            else:
+                allocated_line = money(burden * (total_line / subtotal))
+            allocated += allocated_line
+            effective_unit_costs.append(money((total_line + allocated_line) / qty))
+            catalog_price = sale_prices_by_id.get(pid, Decimal("0.00")) if pid is not None else Decimal("0.00")
+            sale_prices.append(catalog_price)
+            projected_revenue = money(projected_revenue + money(catalog_price * qty))
+
+        projected_profit = money(projected_revenue - total_purchase) if parsed_items else Decimal("0.00")
         return {
             "line_totals": line_totals,
+            "effective_unit_costs": effective_unit_costs,
+            "sale_prices": sale_prices,
             "subtotal": subtotal,
-            "total": money(subtotal + shipping + other),
+            "total": total_purchase,
+            "projected_revenue": money(projected_revenue),
+            "projected_profit": projected_profit,
+            "projected_margin": pct(projected_profit, projected_revenue) if parsed_items else Decimal("0.00"),
         }

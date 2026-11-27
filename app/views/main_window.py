@@ -75,7 +75,7 @@ class MainWindow(QMainWindow):
 
     def _sales_factory(self):
         from app.widgets.transaction_pages import SalesPage
-        return SalesPage(self.service)
+        return SalesPage(self.service, self.settings, self.settings_store)
 
     def _expenses_factory(self):
         from app.widgets.expenses_page import ExpensesPage

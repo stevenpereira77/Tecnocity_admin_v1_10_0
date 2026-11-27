@@ -65,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName(settings.app_name)
     app.setOrganizationName("Tecnocity")
     app.setStyle("Fusion")
+    icon_path = settings.assets_dir / "app.ico"
+    if icon_path.is_file():
+        from PySide6.QtGui import QIcon
+
+        app.setWindowIcon(QIcon(str(icon_path)))
     from app.views.main_window import MainWindow
     window = MainWindow(settings, service, user_settings, backup_manager)
     window.show()
